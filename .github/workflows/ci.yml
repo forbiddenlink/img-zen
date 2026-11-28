@@ -10,7 +10,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-permissions: contents: read  jobs:
+permissions:
+  contents: read
+
+jobs:
   ci:
     name: Build & Test
     runs-on: ubuntu-latest
