@@ -512,7 +512,7 @@ fn process_image(path: &Path, gen_avif: bool, gen_webp: bool, responsive_widths:
     for &target_width in responsive_widths {
         if width > target_width {
             let filter = image::imageops::FilterType::Lanczos3;
-            let resized = image::imageops::resize(&img, target_width, (height as f64 * (target_width as f64 / width as f64)) as u32, filter);
+            let resized = image::imageops::resize(&img, target_width, ((height as f64 * (target_width as f64 / width as f64)).round() as u32).max(1), filter);
             // resized returns RgbaImage (ImageBuffer)
             
             // Construct new filename: stem-width.ext
@@ -754,6 +754,16 @@ mod tests {
         let found = unoptimized_files(&stats);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "b.png");
+    }
+
+    #[test]
+    fn responsive_resize_of_extreme_aspect_ratio_does_not_panic() {
+        let dir = fixture("extreme-aspect", &[]);
+        let path = dir.join("strip.png");
+        image::RgbaImage::new(1000, 1).save(&path).unwrap();
+        process_image(&path, false, false, &[100], 75.0, 2, false, false, &empty_stats()).unwrap();
+        let resized = image::open(dir.join("strip-100.png")).unwrap();
+        assert_eq!((resized.width(), resized.height()), (100, 1));
     }
 
     #[test]
