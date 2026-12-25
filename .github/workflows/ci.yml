@@ -45,3 +45,47 @@ jobs:
 
       - name: Test
         run: cargo test
+
+      - name: End-to-end tests
+        run: |
+          bash tests/e2e.sh
+          python3 tests/partial_failure.py target/release/imgzen
+          python3 tests/invalid_inputs.py target/release/imgzen
+
+  action:
+    name: Run as an action
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Create fixture
+        run: |
+          mkdir -p fixture/skip
+          cp tests/test_run/test_image.png fixture/photo.png
+          cp tests/test_run/test_image.png fixture/skip/photo.png
+          echo '<img src="photo.png">' > fixture/index.html
+
+      # Non-default values, so an input that action.yml does not map fails the checks below.
+      # png-level has no visible effect here and is not covered.
+      - name: Run ImgZen
+        uses: ./
+        with:
+          paths: fixture
+          ignore: 'fixture/skip/**'
+          generate-formats: webp
+          responsive-widths: '50'
+          inject-lazy-loading: 'false'
+          inject-picture: 'false'
+          png-level: '1'
+
+      - name: Verify inputs were honoured
+        run: |
+          set -x
+          find fixture -type f
+          test -f fixture/photo.webp
+          test ! -e fixture/photo.avif
+          test -f fixture/photo-50.png
+          test ! -e fixture/skip/photo.webp
+          grep -qx '<img src="photo.png">' fixture/index.html
