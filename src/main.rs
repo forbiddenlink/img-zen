@@ -1,4 +1,5 @@
 use clap::Parser;
+use image::ImageDecoder;
 use walkdir::WalkDir;
 use std::path::Path;
 use std::env;
@@ -142,10 +143,10 @@ fn main() -> Result<()> {
         for entry in WalkDir::new(path) {
             let entry = entry.with_context(|| format!("Failed to traverse {:?}", path))?;
             let path = entry.path();
-            if path.is_file() && !ignore_globs.is_match(path) {
+            if path.is_file() && !is_ignored(path, &ignore_globs) {
                 if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                     let ext = ext.to_lowercase();
-                    if ["jpg", "jpeg", "png"].contains(&ext.as_str()) {
+                    if ["jpg", "jpeg", "png"].contains(&ext.as_str()) && !is_resized_copy(path, &responsive_widths) {
                         image_files.push(path.to_owned());
                     }
                 }
@@ -177,7 +178,7 @@ fn main() -> Result<()> {
              for entry in WalkDir::new(path) {
                 let entry = entry.with_context(|| format!("Failed to traverse {:?}", path))?;
                 let path = entry.path();
-                if path.is_file() && !ignore_globs.is_match(path) {
+                if path.is_file() && !is_ignored(path, &ignore_globs) {
                     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                         let ext = ext.to_lowercase();
                         if ext == "html" || ext == "htm" {
@@ -276,6 +277,47 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// True when `path` matches an ignore pattern.
+fn is_ignored(path: &Path, ignore: &globset::GlobSet) -> bool {
+    // WalkDir keeps the root's "./" prefix, which "node_modules/**" would never match.
+    ignore.is_match(path.strip_prefix("./").unwrap_or(path))
+}
+
+/// True when `path` is a `photo-640.png` that this run would generate from `photo.png`.
+/// Treating it as a source would create `photo-640-320.png` and so on with every run.
+fn is_resized_copy(path: &Path, widths: &[u32]) -> bool {
+    let (Some(stem), Some(ext)) = (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|s| s.to_str())) else {
+        return false;
+    };
+    let Some((source_stem, suffix)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    widths.iter().any(|w| {
+        w.to_string() == suffix
+            && oriented_width(&path.with_file_name(format!("{}.{}", source_stem, ext))).is_ok_and(|source| source > *w)
+    })
+}
+
+/// Decodes an image with its EXIF orientation applied, because the generated files carry no EXIF.
+fn load_image(path: &Path) -> Result<image::DynamicImage> {
+    let mut decoder = image::ImageReader::open(path)?.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
+
+/// Displayed width of an image, read from its header.
+fn oriented_width(path: &Path) -> Result<u32> {
+    use image::metadata::Orientation::{Rotate270, Rotate270FlipH, Rotate90, Rotate90FlipH};
+    let mut decoder = image::ImageReader::open(path)?.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    Ok(match decoder.orientation()? {
+        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => height,
+        _ => width,
+    })
+}
+
 /// Candidate srcset entries (url, width) for one generated format of `src`, widest last.
 /// Only files that exist next to the HTML are listed, because the encoders skip variants
 /// that are not smaller than their source.
@@ -315,7 +357,7 @@ fn picture_open(src: &str, sizes: Option<&str>, base_dir: &Path, widths: &[u32])
     {
         return None;
     }
-    let orig_width = image::image_dimensions(base_dir.join(src)).ok()?.0;
+    let orig_width = oriented_width(&base_dir.join(src)).ok()?;
     let mut html = String::new();
     for (ext, mime) in [("avif", "image/avif"), ("webp", "image/webp")] {
         if let Some(srcset) = variant_srcset(src, ext, base_dir, orig_width, widths) {
@@ -400,7 +442,7 @@ fn rewrite_html(path: &Path, lazy: bool, picture_widths: Option<&[u32]>) -> Resu
 #[allow(clippy::too_many_arguments)]
 fn process_image(path: &Path, gen_avif: bool, gen_webp: bool, responsive_widths: &[u32], quality: f32, png_level: u8, lossy_jpeg: bool, check: bool, stats: &Arc<Mutex<Stats>>) -> Result<()> {
     // Load image
-    let img = image::open(path).with_context(|| format!("Failed to open image {:?}", path))?;
+    let img = load_image(path).with_context(|| format!("Failed to open image {:?}", path))?;
     let metadata = std::fs::metadata(path)?;
     let original_bytes = std::fs::read(path)?;
     let original_size = metadata.len();
@@ -521,9 +563,19 @@ fn process_image(path: &Path, gen_avif: bool, gen_webp: bool, responsive_widths:
                     let new_filename = format!("{}-{}.{}", stem, target_width, ext);
                     let new_path = path.with_file_name(new_filename);
                     
-                    // Save resized original format? (e.g. jpg -> jpg)
-                    // Usually yes.
-                    resized.save(&new_path)?;
+                    // Save the resized copy in the original format
+                    if ext.eq_ignore_ascii_case("png") {
+                        resized.save(&new_path)?;
+                        let png = std::fs::read(&new_path)?;
+                        if let Ok(optimized) = oxipng::optimize_from_memory(&png, &oxipng::Options::from_preset(png_level)) {
+                            if optimized.len() < png.len() {
+                                std::fs::write(&new_path, &optimized)?;
+                            }
+                        }
+                    } else {
+                        // JPEG has no alpha channel, so the encoder rejects RGBA
+                        image::DynamicImage::ImageRgba8(resized.clone()).into_rgb8().save(&new_path)?;
+                    }
                     generated_size += std::fs::metadata(&new_path)?.len();
 
                     // Save modernized formats for resized
@@ -771,5 +823,77 @@ mod tests {
         assert_eq!(parse_mode("optimize").unwrap(), false);
         assert_eq!(parse_mode("check").unwrap(), true);
         assert!(parse_mode("dry-run").is_err());
+    }
+
+    fn globs(patterns: &[&str]) -> globset::GlobSet {
+        let mut builder = globset::GlobSetBuilder::new();
+        for p in patterns {
+            builder.add(globset::Glob::new(p).unwrap());
+        }
+        builder.build().unwrap()
+    }
+
+    #[test]
+    fn ignore_patterns_match_paths_with_leading_dot_slash() {
+        let ignore = globs(&["node_modules/**"]);
+        assert!(is_ignored(Path::new("./node_modules/x/dep.png"), &ignore));
+        assert!(is_ignored(Path::new("node_modules/x/dep.png"), &ignore));
+        assert!(!is_ignored(Path::new("./images/photo.png"), &ignore));
+    }
+
+    #[test]
+    fn resized_copies_are_not_treated_as_sources() {
+        let dir = fixture("resized-copies", &[]); // photo.png is 100px wide
+        for name in ["photo-50.png", "photo-200.png", "other-50.png"] {
+            image::RgbaImage::new(10, 10).save(dir.join(name)).unwrap();
+        }
+        assert!(is_resized_copy(&dir.join("photo-50.png"), &[50, 80, 200]));
+        assert!(!is_resized_copy(&dir.join("photo-50.png"), &[]), "width not requested, so this is the user's own file");
+        assert!(!is_resized_copy(&dir.join("photo-200.png"), &[50, 200]), "wider than the source, so never generated");
+        assert!(!is_resized_copy(&dir.join("other-50.png"), &[50]), "no source image");
+        assert!(!is_resized_copy(&dir.join("photo.png"), &[50]));
+    }
+
+    #[test]
+    fn responsive_widths_work_for_jpegs() {
+        let dir = fixture("jpeg-responsive", &[]);
+        let (path, _) = jpeg_with_metadata(&dir, "shot.jpg");
+        process_image(&path, false, true, &[32], 75.0, 2, false, false, &empty_stats()).unwrap();
+        assert_eq!(image::image_dimensions(dir.join("shot-32.jpg")).unwrap(), (32, 32));
+        assert!(dir.join("shot-32.webp").exists());
+    }
+
+    #[test]
+    fn resized_pngs_are_already_optimized() {
+        let dir = fixture("resized-optimized", &[]);
+        let (path, _) = loose_png(&dir, "flat.png");
+        process_image(&path, false, false, &[100], 75.0, 2, false, false, &empty_stats()).unwrap();
+        let stats = empty_stats();
+        process_image(&dir.join("flat-100.png"), false, false, &[], 75.0, 2, false, true, &stats).unwrap();
+        assert_eq!(stats.lock().unwrap().saved_bytes, 0, "check mode must pass on files optimize mode wrote");
+    }
+
+    #[test]
+    fn variants_respect_exif_orientation() {
+        let dir = fixture("jpeg-rotated", &[]);
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(200, 100))
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = jpeg.into_inner();
+        // Big-endian TIFF with a single IFD entry: Orientation (0x0112) = 6, rotate 90 degrees.
+        let exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        bytes.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        bytes.extend_from_slice(exif);
+        bytes.extend_from_slice(&jpeg[2..]);
+        let path = dir.join("phone.jpg");
+        std::fs::write(&path, &bytes).unwrap();
+
+        process_image(&path, false, true, &[50], 75.0, 2, false, false, &empty_stats()).unwrap();
+        assert_eq!(image::image_dimensions(dir.join("phone.webp")).unwrap(), (100, 200));
+        assert_eq!(image::image_dimensions(dir.join("phone-50.jpg")).unwrap(), (50, 100));
+        let html = rewrite_html_str(r#"<img src="phone.jpg">"#, &dir, false, Some(&[50])).unwrap();
+        assert!(html.contains("phone.webp 100w"), "{html}");
     }
 }
