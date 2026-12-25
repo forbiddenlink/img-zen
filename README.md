@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run ImgZen
-        uses: forbiddenlink/img-zen@main # no release tags exist yet; pin a commit SHA for stability
+        uses: forbiddenlink/img-zen@v1
         with:
           paths: 'public/images, assets'
           ignore: 'node_modules/**'
