@@ -301,6 +301,10 @@ fn is_resized_copy(path: &Path, widths: &[u32]) -> bool {
 /// Decodes an image with its EXIF orientation applied, because the generated files carry no EXIF.
 fn load_image(path: &Path) -> Result<image::DynamicImage> {
     let mut decoder = image::ImageReader::open(path)?.into_decoder()?;
+    // image::open does this check, but DynamicImage::from_decoder does not
+    let mut limits = image::Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
     let orientation = decoder.orientation()?;
     let mut img = image::DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
@@ -895,5 +899,22 @@ mod tests {
         assert_eq!(image::image_dimensions(dir.join("phone-50.jpg")).unwrap(), (50, 100));
         let html = rewrite_html_str(r#"<img src="phone.jpg">"#, &dir, false, Some(&[50])).unwrap();
         assert!(html.contains("phone.webp 100w"), "{html}");
+    }
+
+    #[test]
+    fn oversized_images_are_rejected_before_allocating() {
+        let dir = fixture("oversized", &[]);
+        let path = dir.join("photo.png");
+        let mut bytes = std::fs::read(&path).unwrap();
+        // Claim 20000x20000 (1.6 GB decoded) in IHDR and fix up the chunk CRC.
+        bytes[16..20].copy_from_slice(&20000u32.to_be_bytes());
+        bytes[20..24].copy_from_slice(&20000u32.to_be_bytes());
+        let crc = !bytes[12..29].iter().fold(!0u32, |crc, b| {
+            (0..8).fold(crc ^ u32::from(*b), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 })
+        });
+        bytes[29..33].copy_from_slice(&crc.to_be_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        let err = load_image(&path).unwrap_err();
+        assert!(matches!(err.downcast_ref::<image::ImageError>(), Some(image::ImageError::Limits(_))), "{err:?}");
     }
 }
