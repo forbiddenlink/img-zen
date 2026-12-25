@@ -54,5 +54,11 @@ runs:
   using: 'docker'
   image: 'Dockerfile'
   env:
-    # GitHub exposes this input as INPUT_LOSSY-JPEG (hyphen); the binary reads INPUT_LOSSY_JPEG.
+    # GitHub exposes hyphenated inputs as e.g. INPUT_LOSSY-JPEG; the binary reads INPUT_LOSSY_JPEG.
+    # Every input with a hyphen in its name must be mapped here or it is silently ignored.
+    INPUT_GENERATE_FORMATS: ${{ inputs.generate-formats }}
+    INPUT_RESPONSIVE_WIDTHS: ${{ inputs.responsive-widths }}
+    INPUT_INJECT_LAZY_LOADING: ${{ inputs.inject-lazy-loading }}
+    INPUT_INJECT_PICTURE: ${{ inputs.inject-picture }}
+    INPUT_PNG_LEVEL: ${{ inputs.png-level }}
     INPUT_LOSSY_JPEG: ${{ inputs.lossy-jpeg }}

@@ -56,7 +56,7 @@ jobs:
 | Input | Description | Default |
 |-------|-------------|---------|
 | `paths` | Comma-separated list of directories to scan. | `./` |
-| `ignore` | Comma-separated list of glob patterns to ignore. | `node_modules/**, target/**, dist/**` (the binary also ignores `.git/**`) |
+| `ignore` | Comma-separated list of glob patterns to ignore. | `node_modules/**, target/**, dist/**` |
 | `generate-formats` | Formats to generate (avif, webp). | `avif, webp` |
 | `responsive-widths` | Comma-separated list of widths (px) to generate resized variants for. | `(Disabled)` |
 | `inject-lazy-loading` | Inject `loading="lazy"` into HTML `<img>` tags. | `true` |

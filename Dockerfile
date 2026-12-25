@@ -4,7 +4,7 @@ FROM rust:1.99-slim-bookworm@sha256:24707e70a4f1e23d9a7b25202ec43126d28a52294b96
 WORKDIR /usr/src/app
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y nasm pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 
 # Copy only dependency files first for layer caching
 COPY Cargo.toml Cargo.lock ./
